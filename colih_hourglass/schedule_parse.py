@@ -37,6 +37,7 @@ if _rotation:
     parse_schedules = _rotation.parse_schedules
     parse_privileges = _rotation.parse_privileges
     parse_users = _rotation.parse_users
+    parse_sex_from_users = _rotation.parse_sex_from_users
     publisher_label = _rotation.publisher_label
     HOURGLASS_SECTIONS = _rotation.HOURGLASS_SECTIONS
     walk_week = _rotation.walk_week
@@ -75,6 +76,12 @@ else:
             if isinstance(week, dict) and week.get("date"):
                 week_count += 1
         return counts, id_names, week_count
+
+    def parse_users(payload: Any) -> Dict[str, str]:
+        return {}
+
+    def parse_sex_from_users(payload: Any) -> Dict[int, str]:
+        return {}
 
 
 AssignmentRow = Tuple[str, str, Optional[int], Optional[str]]  # week_date, category, user_id, label
@@ -164,6 +171,73 @@ def parse_all_assignments(payload: Any) -> Tuple[List[AssignmentRow], Dict[str, 
         if isinstance(week, dict):
             all_rows.extend(iter_assignments_from_week(week, id_names))
     return all_rows, id_names
+
+
+APPLY4_FM_INDEX = 3
+
+# Tipos Hourglass no array fm[] que indicam discurso do estudante (somente homem).
+FM_DISCOURSE_TYPES = frozenset({"stutalk", "talk", "discourse", "studenttalk", "student_talk"})
+
+# Diálogo / demonstração na escola (pode ser irmã ou irmão conforme privilégios).
+FM_DIALOGUE_TYPES = frozenset(
+    {
+        "initcall",
+        "rv",
+        "returnvisit",
+        "study",
+        "biblestudy",
+        "bible_study",
+        "firstcall",
+        "revisit",
+    }
+)
+
+
+def _fm_slot_item(week: Dict[str, Any], index: int) -> Optional[Dict[str, Any]]:
+    fm = week.get("fm")
+    if not isinstance(fm, list) or index >= len(fm):
+        return None
+    item = fm[index]
+    return item if isinstance(item, dict) else None
+
+
+def _part_looks_like_discourse(item: Dict[str, Any]) -> bool:
+    part_type = str(item.get("type") or item.get("part_type") or item.get("partType") or "").strip().lower()
+    compact = re.sub(r"[^a-z0-9]", "", part_type)
+    if compact in FM_DISCOURSE_TYPES:
+        return True
+    if compact in FM_DIALOGUE_TYPES:
+        return False
+    title = str(item.get("title") or "").lower()
+    info = str(item.get("info") or "").lower()
+    if "discurso" in title or "discurso" in info:
+        return True
+    return False
+
+
+def apply4_requires_male_student(week_program: Optional[Dict[str, Any]]) -> bool:
+    """
+    Parte 4 (apply4 / fm[3]): discurso → só homens.
+
+    Sem programa da semana em meeting_programs, assume discurso (regra Planalto Natal).
+    Com programa: detecta type/título no slot fm[3]; diálogo FM libera ambos os sexos.
+    """
+    if not week_program or not isinstance(week_program, dict):
+        return True
+    item = _fm_slot_item(week_program, APPLY4_FM_INDEX)
+    if item is None:
+        fm = week_program.get("fm")
+        if isinstance(fm, list) and fm:
+            last = fm[-1]
+            if isinstance(last, dict) and _part_looks_like_discourse(last):
+                return True
+        return True
+    if _part_looks_like_discourse(item):
+        return True
+    part_type = re.sub(r"[^a-z0-9]", "", str(item.get("type") or "").lower())
+    if part_type in FM_DIALOGUE_TYPES:
+        return False
+    return True
 
 
 def parse_week_date(s: str) -> date:
